@@ -6,6 +6,80 @@
     <title> Novus Hotel Management System</title>
 <link rel="stylesheet" href="styles4.css">
 <link rel="stylesheet" href="styles1.css">
+<script>// frontend/js/config.js
+window.NovusConfig = {
+  apiBaseUrl: '',
+  mode: 'local', // 'local' | 'cloud'
+  ready: false
+};
+
+function isLocalOrLanHost() {
+  const { hostname, port } = window.location;
+  if (hostname === '127.0.0.1' || hostname === 'localhost' || port === '3000') {
+    return true;
+  }
+  // Private LAN IPv4 ranges (10.x.x.x, 192.168.x.x, 172.16-31.x.x)
+  return (
+    /^10\./.test(hostname) ||
+    /^192\.168\./.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)
+  );
+}
+
+window.initNovusConfig = (function () {
+  let promise = null;
+
+  return function initNovusConfig() {
+    if (promise) return promise;
+
+    promise = (async () => {
+      if (isLocalOrLanHost()) {
+        window.NovusConfig.apiBaseUrl = '';
+        window.NovusConfig.mode = 'local';
+        window.NovusConfig.ready = true;
+        return window.NovusConfig;
+      }
+
+      // Cloud / Netlify mode: load remote API base URL
+      try {
+        const res = await fetch('/.netlify/functions/get-config', {
+          signal: AbortSignal.timeout(4000)
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        window.NovusConfig.apiBaseUrl = String(data.apiBaseUrl || '').replace(/\/+$/, '');
+        window.NovusConfig.mode = 'cloud';
+      } catch (err) {
+        console.warn('Falling back to same-origin API URL:', err);
+        window.NovusConfig.apiBaseUrl = '';
+        window.NovusConfig.mode = 'cloud';
+      } finally {
+        window.NovusConfig.ready = true;
+      }
+
+      return window.NovusConfig;
+    })();
+
+    return promise;
+  };
+})();
+
+window.apiUrl = function apiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${window.NovusConfig.apiBaseUrl}${cleanPath}`;
+};
+</script>
+<script>
+    async function bootApp() {
+  await window.initNovusConfig();
+
+  // Works on both:
+  // - Local/LAN: /api/system/update-status
+  // - Netlify:   https://your-render-api.onrender.com/api/system/update-status
+  const res = await fetch(window.apiUrl('/api/system/update-status'), {
+    credentials: window.NovusConfig.mode === 'cloud' ? 'include' : 'same-origin'
+  });
+}</script>
 <style>
     @media print {
   body * {
@@ -1213,6 +1287,10 @@
                     <i data-lucide="user-check" class="w-6 h-6"></i>
                 </div>
             </div>
+            <div id="novus-sync-indicator" role="status" style="display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:999px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;font:12.5px/1.2 system-ui,-apple-system,sans-serif;">
+  <span id="novus-sync-dot" style="width:8px;height:8px;border-radius:50%;background:#64748b;display:inline-block;"></span>
+  <span id="novus-sync-text">Sync: checking…</span>
+</div>
 
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
                 <div>
@@ -8724,6 +8802,429 @@ if (hotelCurrency !== 'UGX') {
     document.getElementById('efris-tab').style.display = 'none';
 }
 
+</script>
+<script>
+(function () {
+  const STATUS_ENDPOINT = '${API_BASE_URL}/system/update-status';
+  const CHECK_ENDPOINT = '${API_BASE_URL}/system/update-check';
+  const DISMISS_KEY = 'novus_dismissed_update_version';
+  const COOLDOWN_UNTIL_KEY = 'novus_update_check_cooldown_until';
+
+  let countdownTimer = null;
+
+  function escapeText(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[ch]));
+  }
+
+  function authHeaders() {
+    const token = localStorage.getItem('token') || localStorage.getItem('authToken') || '';
+    const headers = { Accept: 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return headers;
+  }
+
+  function parseRetryAfterSeconds(res, payload) {
+    const header = res.headers.get('Retry-After');
+    if (header) {
+      const numeric = Number(header);
+      if (Number.isFinite(numeric) && numeric > 0) return Math.ceil(numeric);
+
+      const dateMs = Date.parse(header);
+      if (!Number.isNaN(dateMs)) {
+        const diffSec = Math.ceil((dateMs - Date.now()) / 1000);
+        if (diffSec > 0) return diffSec;
+      }
+    }
+    const bodySec = Number(payload?.retryAfterSeconds);
+    return Number.isFinite(bodySec) && bodySec > 0 ? Math.ceil(bodySec) : 60;
+  }
+
+  function getRemainingCooldownSeconds() {
+    const until = Number(localStorage.getItem(COOLDOWN_UNTIL_KEY) || 0);
+    return Math.max(0, Math.ceil((until - Date.now()) / 1000));
+  }
+
+  function setCooldownSeconds(seconds) {
+    const safeSec = Math.max(1, Math.ceil(Number(seconds) || 60));
+    localStorage.setItem(COOLDOWN_UNTIL_KEY, String(Date.now() + safeSec * 1000));
+    syncCooldownButton();
+  }
+
+  function syncCooldownButton() {
+    const btn = document.getElementById('novus-check-update');
+    if (!btn) return;
+
+    const remaining = getRemainingCooldownSeconds();
+    if (remaining > 0) {
+      btn.disabled = true;
+      btn.textContent = `Check Now (${remaining}s)`;
+      if (!countdownTimer) {
+        countdownTimer = setInterval(() => {
+          const left = getRemainingCooldownSeconds();
+          const currentBtn = document.getElementById('novus-check-update');
+          if (!currentBtn) {
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+            return;
+          }
+          if (left > 0) {
+            currentBtn.disabled = true;
+            currentBtn.textContent = `Check Now (${left}s)`;
+          } else {
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+            currentBtn.disabled = false;
+            currentBtn.textContent = 'Check Now';
+          }
+        }, 1000);
+      }
+    } else {
+      if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+      btn.disabled = false;
+      btn.textContent = 'Check Now';
+    }
+  }
+
+  function setFeedback(text, isError) {
+    const el = document.getElementById('novus-update-feedback');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = isError ? '#fca5a5' : '#94a3b8';
+  }
+
+  function renderBanner(data) {
+  if (!data || !data.updateAvailable || !data.latestVersion) return;
+  if (localStorage.getItem(DISMISS_KEY) === String(data.latestVersion)) return;
+
+  let banner = document.getElementById('novus-update-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'novus-update-banner';
+    banner.setAttribute('role', 'status');
+    banner.style.cssText = [
+      'position:fixed',
+      'right:16px',
+      'bottom:16px',
+      'z-index:9999',
+      'max-width:440px',
+      'padding:12px 14px',
+      'border-radius:10px',
+      'background:#0f172a',
+      'color:#f8fafc',
+      'border:1px solid #334155',
+      'box-shadow:0 10px 25px rgba(0,0,0,0.28)',
+      'font:14px/1.45 system-ui,-apple-system,sans-serif'
+    ].join(';');
+    document.body.appendChild(banner);
+  }
+
+  const safeCurrent = escapeText(data.currentVersion || 'current');
+  const safeLatest = escapeText(data.latestVersion);
+
+  const downloadBtn = data.packageUrl && /^https?:\/\//i.test(data.packageUrl)
+    ? `<a href="${escapeText(data.packageUrl)}" target="_blank" rel="noopener noreferrer" download style="background:#0284c7;color:#ffffff;text-decoration:none;border-radius:6px;padding:4px 10px;font-weight:500;">Download v${safeLatest}</a>`
+    : '';
+
+  const notesLink = data.notesUrl && /^https?:\/\//i.test(data.notesUrl)
+    ? `<a href="${escapeText(data.notesUrl)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">Release notes</a>`
+    : '';
+
+  banner.innerHTML = `
+    <div style="font-weight:600;margin-bottom:2px;">Novus CloudPMS v${safeLatest} available</div>
+    <div style="color:#cbd5e1;font-size:12.5px;margin-bottom:8px;">Running v${safeCurrent}. Update during a quiet shift.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12.5px;">
+      ${downloadBtn}
+      ${notesLink}
+      <button type="button" id="novus-check-update" style="background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:3px 9px;cursor:pointer;">Check Now</button>
+      <button type="button" id="novus-dismiss-update" style="background:transparent;color:#94a3b8;border:0;padding:0;cursor:pointer;text-decoration:underline;">Dismiss</button>
+    </div>
+    <div id="novus-update-feedback" style="font-size:11.5px;color:#94a3b8;margin-top:6px;min-height:14px;"></div>
+  `;
+
+  document.getElementById('novus-dismiss-update')?.addEventListener('click', () => {
+    localStorage.setItem(DISMISS_KEY, String(data.latestVersion));
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    banner.remove();
+  });
+
+  document.getElementById('novus-check-update')?.addEventListener('click', triggerManualCheck);
+  syncCooldownButton();
+}
+  async function triggerManualCheck() {
+    if (getRemainingCooldownSeconds() > 0) {
+      syncCooldownButton();
+      return;
+    }
+
+    const btn = document.getElementById('novus-check-update');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Checking...';
+    }
+    setFeedback('', false);
+
+    try {
+      const res = await fetch(CHECK_ENDPOINT, {
+        method: 'POST',
+        signal: controller.signal,
+        credentials: 'same-origin',
+        headers: authHeaders()
+      });
+
+      let payload = null;
+      try { payload = await res.json(); } catch (_) {}
+
+      if (res.status === 429) {
+        const retrySec = parseRetryAfterSeconds(res, payload);
+        setCooldownSeconds(retrySec);
+        setFeedback(`Rate limited. Try again in ${retrySec}s.`, true);
+        return;
+      }
+
+      if (!res.ok) {
+        setFeedback(payload?.error || `Check failed (HTTP ${res.status}).`, true);
+        syncCooldownButton();
+        return;
+      }
+
+      const status = payload?.status;
+      if (status) {
+        renderBanner(status);
+        if (status.online === false) {
+          setFeedback('Offline — showing cached version status.', false);
+        } else if (status.updateAvailable) {
+          setFeedback(`Confirmed v${status.latestVersion} is available.`, false);
+        } else {
+          setFeedback('You are on the latest version.', false);
+        }
+      }
+    } catch (err) {
+      setFeedback(
+        err?.name === 'AbortError'
+          ? 'Check timed out (offline mode).'
+          : 'Unable to reach local backend.',
+        true
+      );
+    } finally {
+      clearTimeout(timer);
+      syncCooldownButton();
+    }
+  }
+
+  async function checkUpdateStatus() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+
+    try {
+      const res = await fetch(STATUS_ENDPOINT, {
+        signal: controller.signal,
+        credentials: 'same-origin',
+        headers: authHeaders()
+      });
+      if (!res.ok) return;
+
+      const data = await res.json();
+      renderBanner(data);
+    } catch (_) {
+      // Offline or timed out: stay completely silent.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(checkUpdateStatus, 1500), { once: true });
+  } else {
+    setTimeout(checkUpdateStatus, 1500);
+  }
+})();
+</script>
+<script>
+(function () {
+  const ENDPOINT = '${API_BASE_URL}/system/update-status';
+  const DISMISS_KEY = 'novus_dismissed_update_version';
+
+  function escapeText(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[ch]));
+  }
+
+  function renderBanner(data) {
+    if (!data || !data.updateAvailable || !data.latestVersion) return;
+    if (localStorage.getItem(DISMISS_KEY) === String(data.latestVersion)) return;
+    if (document.getElementById('novus-update-banner')) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'novus-update-banner';
+    banner.setAttribute('role', 'status');
+    banner.style.cssText = [
+      'position:fixed',
+      'right:16px',
+      'bottom:16px',
+      'z-index:9999',
+      'max-width:420px',
+      'padding:12px 14px',
+      'border-radius:10px',
+      'background:#0f172a',
+      'color:#f8fafc',
+      'border:1px solid #334155',
+      'box-shadow:0 10px 25px rgba(0,0,0,0.28)',
+      'font:14px/1.45 system-ui,-apple-system,sans-serif',
+      'display:flex',
+      'gap:12px',
+      'align-items:flex-start'
+    ].join(';');
+
+    const safeCurrent = escapeText(data.currentVersion || 'current');
+    const safeLatest = escapeText(data.latestVersion);
+    const notesLink = data.notesUrl && /^https?:\/\//i.test(data.notesUrl)
+      ? `<a href="${escapeText(data.notesUrl)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;margin-right:10px;">Release notes</a>`
+      : '';
+
+    banner.innerHTML = `
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:600;margin-bottom:2px;">Novus CloudPMS v${safeLatest} available</div>
+        <div style="color:#cbd5e1;font-size:12.5px;margin-bottom:8px;">Running v${safeCurrent}. Update during a quiet shift.</div>
+        <div style="font-size:12.5px;">
+          ${notesLink}
+          <button type="button" id="novus-dismiss-update" style="background:transparent;color:#94a3b8;border:0;padding:0;cursor:pointer;text-decoration:underline;">Dismiss</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(banner);
+
+    document.getElementById('novus-dismiss-update')?.addEventListener('click', () => {
+      localStorage.setItem(DISMISS_KEY, String(data.latestVersion));
+      banner.remove();
+    });
+  }
+
+  async function checkUpdateStatus() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+
+    try {
+      const token = localStorage.getItem('token') || localStorage.getItem('authToken') || '';
+      const headers = { Accept: 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(ENDPOINT, {
+        signal: controller.signal,
+        credentials: 'same-origin',
+        headers
+      });
+      if (!res.ok) return;
+
+      const data = await res.json();
+      renderBanner(data);
+    } catch (_) {
+      // Offline or timed out: stay completely silent.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(checkUpdateStatus, 1500), { once: true });
+  } else {
+    setTimeout(checkUpdateStatus, 1500);
+  }
+})();
+</script>
+
+
+
+<script>
+(function () {
+  const endpoint = typeof window.apiUrl === 'function'
+    ? window.apiUrl('/api/system/sync-status')
+    : '/api/system/sync-status';
+
+  function formatRelativeTime(iso) {
+    if (!iso) return 'never';
+    const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    return `${diffHr}h ago`;
+  }
+
+  function applyState(data) {
+    const dot = document.getElementById('novus-sync-dot');
+    const text = document.getElementById('novus-sync-text');
+    const wrap = document.getElementById('novus-sync-indicator');
+    if (!dot || !text || !wrap) return;
+
+    if (!data || data.enabled === false) {
+      dot.style.background = '#94a3b8';
+      text.textContent = 'Sync: off (local only)';
+      wrap.title = 'Cloud sync is disabled in .env';
+      return;
+    }
+
+    const rel = formatRelativeTime(data.lastSyncedAt);
+    if (data.running) {
+      dot.style.background = '#38bdf8';
+      text.textContent = 'Sync: pushing…';
+      wrap.title = `Last synced ${rel}`;
+    } else if (data.online) {
+      dot.style.background = '#22c55e';
+      text.textContent = `Synced ${rel}`;
+      wrap.title = data.lastSyncedAt ? `Last synced: ${data.lastSyncedAt}` : 'Cloud sync healthy';
+    } else {
+      dot.style.background = '#f59e0b';
+      text.textContent = `Offline · last ${rel}`;
+      wrap.title = data.lastError ? `Last error: ${data.lastError}` : 'Waiting for connection';
+    }
+  }
+
+  async function pollSyncStatus() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const token = localStorage.getItem('token') || localStorage.getItem('authToken') || '';
+      const headers = { Accept: 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(endpoint, {
+        signal: controller.signal,
+        credentials: 'same-origin',
+        headers
+      });
+      if (!res.ok) return;
+      applyState(await res.json());
+    } catch (_) {
+      // Keep current indicator on transient failures
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  pollSyncStatus();
+  setInterval(pollSyncStatus, 30000);
+})();
 </script>
 
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>

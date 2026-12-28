@@ -1,0 +1,8 @@
+{
+  "version": "1.4.2",
+  "releasedAt": "2026-12-26",
+  "minSupportedVersion": "1.2.0",
+  "notesUrl": "https://docs.novuscloudpms.example/releases/1-4-2",
+  "packageUrl": "https://releases.novuscloudpms.example/novus-pms-1.4.2.zip",
+  "sha256": "replace_with_release_checksum"
+}

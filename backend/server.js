@@ -1,6 +1,7 @@
-
+require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
+const syncPlugin = require('./plugins/syncPlugin');
 const axios = require('axios');
 const cors = require('cors'); // Required for Cross-Origin Resource Sharing
 const nodemailer = require('nodemailer'); // Assuming you use Nodemailer
@@ -19,34 +20,12 @@ cloudinary.config({
     api_secret: process.env.CLOUDINARY_API_SECRET
 });
 
-
-
-const storage = new CloudinaryStorage({
-    cloudinary: cloudinary,
-    params: async (req, file) => {
-        return {
-            folder: `novouspms/hotels/${req.user.hotelId}/room-categories`,
-            // Added jfif, jpeg, and common web/mobile image formats (gif, avif, svg, etc.)
-            allowed_formats: [
-                'jpg', 
-                'jpeg', 
-                'jfif', 
-                'png', 
-                'webp', 
-                'gif', 
-                'avif', 
-                'heic',  // Common on iPhones (iOS)
-                'heif',  // High efficiency image format
-                'bmp', 
-                'tiff', 
-                'svg'
-            ],
-            // Dynamic transformation to keep your database "light"
-            transformation: [{ width: 1000, height: 600, crop: 'fill' }] 
-        };
-    },
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, path.join(__dirname, 'uploads')),
+  filename: (req, file, cb) => cb(null, `${Date.now()}-${file.originalname}`)
 });
 
+const upload = multer({ storage });
 const fs = require('fs');
 
 // Guarantee upload directory exists before processing requests
@@ -55,7 +34,7 @@ if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
 }
 
-const upload = multer({ storage: storage });
+//const upload = multer({ storage: storage });
 //CLOUDINARY_URL=cloudinary://986177637794957:**********@dckvyguun
 //CLOUDINARY_URL=cloudinary://478483388418876:**********@dreiyg73q
 
@@ -63,7 +42,96 @@ const upload = multer({ storage: storage });
 
 const app = express();
 
+const frontendDir = path.join(__dirname, '../frontend');
+app.use(express.static(frontendDir));
 
+const pkg = require('../package.json');
+const CACHE_FILE = path.join(__dirname, 'logs', 'update-status.json');
+const UPDATE_URL = process.env.UPDATE_MANIFEST_URL || '';
+const ENABLED = process.env.UPDATE_CHECK_ENABLED !== 'false';
+
+let updateState = {
+  currentVersion: process.env.APP_VERSION || '1.0.0',
+  latestVersion: process.env.APP_VERSION || '1.0.0',
+  updateAvailable: false,
+  checkedAt: null,
+  online: false,
+  notesUrl: null,
+  packageUrl: null,
+  sha256: null,
+  error: null
+};
+
+function sanitizeHttpUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim())
+    ? url.trim()
+    : null;
+}
+
+function compareSemver(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function loadCachedStatus() {
+  try {
+    if (fs.existsSync(CACHE_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
+      updateState = { ...updateState, ...saved, currentVersion: pkg.version };
+    }
+  } catch (_) {}
+}
+
+async function checkForUpdates() {
+  if (!ENABLED || !UPDATE_URL) return;
+  const currentVersion = process.env.APP_VERSION || '1.0.0';
+
+  try {
+    const res = await fetch(UPDATE_URL, {
+      signal: AbortSignal.timeout(4000),
+      headers: { Accept: 'application/json', 'X-Client-Version': currentVersion }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const manifest = await res.json();
+
+    updateState = {
+      currentVersion,
+      latestVersion: manifest.version || currentVersion,
+      updateAvailable: compareSemver(manifest.version, currentVersion) > 0,
+      checkedAt: new Date().toISOString(),
+      online: true,
+      notesUrl: sanitizeHttpUrl(manifest.notesUrl),
+      packageUrl: sanitizeHttpUrl(manifest.packageUrl),
+      sha256: typeof manifest.sha256 === 'string' ? manifest.sha256.trim() : null,
+      error: null
+    };
+
+    fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
+    fs.writeFileSync(CACHE_FILE, JSON.stringify(updateState, null, 2));
+  } catch (err) {
+    updateState = {
+      ...updateState,
+      currentVersion,
+      online: false,
+      error: err.name === 'TimeoutError' ? 'timeout' : 'unreachable'
+    };
+  }
+}
+
+loadCachedStatus();
+setTimeout(() => {
+  checkForUpdates();
+  setInterval(checkForUpdates, 6 * 60 * 60 * 1000).unref();
+}, 15000).unref();
+
+app.get('/', (req, res) => {
+  res.sendFile(path.join(frontendDir, 'home12.html'));
+});
 // ==========================================
 // 1. CORS MIDDLEWARE (Always placed first!)
 // ==========================================
@@ -80,6 +148,7 @@ app.use(cors({
   ],
   credentials: true
 }));
+
 
 
 
@@ -134,7 +203,7 @@ const formatFileUrl = (file) => {
 // ==========================================
 
 // Serve static frontend assets (HTML, CSS, JS) from your public directory
-
+MONGO_URI="mongodb://127.0.0.1:27017/novuscloudpms"
 
 /**
  * EFRIS Cryptography & Security Helper
@@ -2354,6 +2423,8 @@ groupName: { type: String, default: null }, // e.g., 'Ministry Workshop' or 'Kam
 isGroupLead: { type: Boolean, default: false },
     invoiceNo: { type: String, default: null }
 }, { timestamps: true });
+
+bookingSchema.plugin(syncPlugin);
 
 const Booking = mongoose.models.Booking || mongoose.model('Booking', bookingSchema);
 
@@ -16814,8 +16885,177 @@ app.post('/api/bookings/group/:groupId/rooms/:bookingId/cancel', auth, async (re
 });
 
 
+// Single-flight lock + per-caller cooldown (no extra npm dependency needed)
+let activeCheckPromise = null;
+const lastCheckByKey = new Map();
+const COOLDOWN_MS = 60 * 1000; // 1 minute between manual checks
 
+function requireAdmin(req, res, next) {
+  // Adapt to match your existing auth middleware (req.user or session)
+  const role = req.user?.role;
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  if (!['admin', 'owner', 'manager'].includes(String(role).toLowerCase())) {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  return next();
+}
 
+function updateCheckRateLimit(req, res, next) {
+  const key = req.user?.id || req.ip || 'unknown';
+  const now = Date.now();
+  const lastAt = lastCheckByKey.get(key) || 0;
+  const remainingMs = COOLDOWN_MS - (now - lastAt);
+
+  if (remainingMs > 0) {
+    const retryAfterSec = Math.ceil(remainingMs / 1000);
+    res.set('Retry-After', String(retryAfterSec));
+    return res.status(429).json({
+      error: 'Too many update checks',
+      retryAfterSeconds: retryAfterSec
+    });
+  }
+
+  // Opportunistic cleanup so the Map stays tiny on long-running hosts
+  if (lastCheckByKey.size > 500) {
+    for (const [k, ts] of lastCheckByKey) {
+      if (now - ts > COOLDOWN_MS * 10) lastCheckByKey.delete(k);
+    }
+  }
+
+  lastCheckByKey.set(key, now);
+  return next();
+}
+
+app.post('/api/system/update-check', auth, requireAdmin, updateCheckRateLimit, async (req, res) => {
+  try {
+    if (!activeCheckPromise) {
+      activeCheckPromise = Promise.resolve()
+        .then(() => checkForUpdates())
+        .finally(() => {
+          activeCheckPromise = null;
+        });
+    }
+
+    await activeCheckPromise;
+
+    return res.status(200).json({
+      ok: true,
+      status: updateState
+    });
+  } catch (err) {
+    return res.status(200).json({
+      ok: false,
+      status: updateState,
+      error: 'Update check failed; serving cached status'
+    });
+  }
+});
+
+app.get('/api/system/update-status', authenticate, requireAdmin, (req, res) => {
+  return res.status(200).json({
+    ...updateState,
+    currentVersion: process.env.APP_VERSION || '1.0.0'
+  });
+});
+
+const CLOUD_MODELS = {
+  bookings: CloudBooking,
+  payments: CloudPayment,
+  sales: CloudSale,
+  expenses: CloudExpense
+};
+
+app.post('/api/sync/push', async (req, res) => {
+  if (req.headers['x-sync-key'] !== process.env.CLOUD_SYNC_KEY) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const { propertyId, collection, records = [] } = req.body;
+  const TargetModel = CLOUD_MODELS[collection];
+  if (!propertyId || !TargetModel || !Array.isArray(records)) {
+    return res.status(400).json({ error: 'Invalid sync payload' });
+  }
+
+  if (records.length > 0) {
+    const ops = records.map((doc) => ({
+      updateOne: {
+        filter: { propertyId, syncId: doc.syncId || String(doc._id) },
+        update: { $set: { ...doc, propertyId, syncedFromLocalAt: new Date() } },
+        upsert: true
+      }
+    }));
+    await TargetModel.bulkWrite(ops, { ordered: false });
+  }
+
+  return res.json({ ok: true, collection, received: records.length });
+});
+
+const SYNC_ENABLED = process.env.CLOUD_SYNC_ENABLED === 'true';
+const CLOUD_SYNC_URL = process.env.CLOUD_SYNC_URL; // e.g. https://your-api.onrender.com/api/sync/push
+const CLOUD_SYNC_KEY = process.env.CLOUD_SYNC_KEY; // shared secret in both .env files
+const PROPERTY_ID = process.env.PROPERTY_ID || 'unknown';
+
+let isSyncing = false;
+
+// 1. List the collections you want to mirror to the cloud
+const SYNC_MODELS = [
+  { key: 'bookings', model: Booking },
+  { key: 'payments', model: Payment },
+  { key: 'sales', model: Sale },
+  { key: 'expenses', model: Expense }
+];
+
+// 2. One reusable loop handles all of them
+async function runCloudSync() {
+  if (!SYNC_ENABLED || !CLOUD_SYNC_URL || !CLOUD_SYNC_KEY || isSyncing) return;
+  isSyncing = true;
+
+  try {
+    for (const { key, model } of SYNC_MODELS) {
+      const pending = await model
+        .find({
+          $or: [{ syncedAt: null }, { $expr: { $gt: ['$updatedAt', '$syncedAt'] } }]
+        })
+        .limit(50)
+        .lean();
+
+      if (pending.length === 0) continue;
+
+      const res = await fetch(CLOUD_SYNC_URL, {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Sync-Key': CLOUD_SYNC_KEY
+        },
+        body: JSON.stringify({
+          propertyId: PROPERTY_ID,
+          collection: key,
+          records: pending
+        })
+      });
+
+      if (!res.ok) throw new Error(`${key} sync HTTP ${res.status}`);
+
+      const now = new Date();
+      await model.updateMany(
+        { _id: { $in: pending.map((d) => d._id) } },
+        { $set: { syncedAt: now } }
+      );
+    }
+  } catch (err) {
+    console.warn('Cloud sync skipped:', err.message);
+  } finally {
+    isSyncing = false;
+  }
+}
+
+setTimeout(() => {
+  runCloudSync();
+  setInterval(runCloudSync, 2 * 60 * 1000).unref();
+}, 20000).unref();
 
 // Express endpoint on Render
 app.get('/api/pms/latest.json', (req, res) => {

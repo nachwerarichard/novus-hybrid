@@ -1,3 +1,4 @@
+
 // --- Data (will be fetched from backend) ---
 let rooms = [];
 let bookings = []; // This will now hold the currentAly displayed page's bookings or filtered bookings
@@ -119,29 +120,37 @@ let API_BASE_URL = '';
 let configPromise = null;
 
 const DashboardState = {
-    currentRange: 'today',
-    isLoading: false,
-    abortController: null
+  currentRange: 'today',
+  isLoading: false,
+  abortController: null
 };
 
-// 1. Fetch Netlify environment configuration
+let API_BASE_URL = '';
+
 async function initConfig() {
-    try {
-        const res = await fetch('/.netlify/functions/get-config');
-        if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+  const isLocalOrLanHost =
+    ['127.0.0.1', 'localhost'].includes(window.location.hostname) ||
+    window.location.port === '3000';
 
-        const config = await res.json();
-        
-        // Strip trailing slash to avoid double slashes when joining routes
-        API_BASE_URL = (config.apiBaseUrl || '').replace(/\/$/, '');
-          console.log('✅ API Base URL loaded:', API_BASE_URL);  
-    } catch (err) {
-        console.error('❌ Failed to load environment configuration:', err);
-    }
+  // Local/LAN Novus CloudPMS already serves /api/* from the same origin.
+  if (isLocalOrLanHost) {
+    API_BASE_URL = '';
+    return;
+  }
+
+  try {
+    const res = await fetch('/.netlify/functions/get-config');
+    if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+    const config = await res.json();
+    API_BASE_URL = String(config.apiBaseUrl || '').replace(/\/+$/, '');
+  } catch (err) {
+    console.warn('Using same-origin API_BASE_URL due to config error:', err);
+    API_BASE_URL = '';
+  }
 }
-
 // 2. Initialize promise guard immediately so it starts fetching right away
 configPromise = initConfig();
+
 
 const DOM = {
     setText: (id, value) => {
