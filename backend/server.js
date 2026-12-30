@@ -16966,7 +16966,7 @@ const CLOUD_MODELS = {
   expenses: ExpenseSchema
 };
 
-app.post('/api/sync/push', async (req, res) => {
+app.post('/api/sync/push', auth,async (req, res) => {
   if (req.headers['x-sync-key'] !== process.env.CLOUD_SYNC_KEY) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
@@ -17000,10 +17000,9 @@ let isSyncing = false;
 
 // 1. List the collections you want to mirror to the cloud
 const SYNC_MODELS = [
-  { key: 'bookings', model: Booking },
-  { key: 'payments', model: Payment },
-  { key: 'sales', model: Sale },
-  { key: 'expenses', model: Expense }
+  { key: 'bookings', model: bookingSchema },
+  { key: 'sales', model: saleSchema },
+  { key: 'expenses', model: ExpenseSchema }
 ];
 
 // 2. One reusable loop handles all of them
