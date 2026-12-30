@@ -16961,10 +16961,10 @@ app.get('/api/system/update-status', auth, requireAdmin, (req, res) => {
 });
 
 const CLOUD_MODELS = {
-  bookings: CloudBooking,
-  payments: CloudPayment,
-  sales: CloudSale,
-  expenses: CloudExpense
+  bookings: BookingSchema,
+  payments: Payment,
+  sales: Sale,
+  expenses: ExpenseSchema
 };
 
 app.post('/api/sync/push', async (req, res) => {
