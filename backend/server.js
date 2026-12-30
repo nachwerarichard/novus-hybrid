@@ -16953,7 +16953,7 @@ app.post('/api/system/update-check', auth, requireAdmin, updateCheckRateLimit, a
   }
 });
 
-app.get('/api/system/update-status', authenticate, requireAdmin, (req, res) => {
+app.get('/api/system/update-status', auth, requireAdmin, (req, res) => {
   return res.status(200).json({
     ...updateState,
     currentVersion: process.env.APP_VERSION || '1.0.0'
