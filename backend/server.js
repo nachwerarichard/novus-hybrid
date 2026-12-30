@@ -16961,9 +16961,8 @@ app.get('/api/system/update-status', auth, requireAdmin, (req, res) => {
 });
 
 const CLOUD_MODELS = {
-  bookings: BookingSchema,
-  payments: Payment,
-  sales: Sale,
+  bookings: bookingSchema,
+  sales: saleSchema,
   expenses: ExpenseSchema
 };
 
