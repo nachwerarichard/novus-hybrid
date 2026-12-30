@@ -1,8 +1,10 @@
+
+
 {
-  "version": "1.4.2",
-  "releasedAt": "2026-12-26",
-  "minSupportedVersion": "1.2.0",
-  "notesUrl": "https://docs.novuscloudpms.example/releases/1-4-2",
-  "packageUrl": "https://releases.novuscloudpms.example/novus-pms-1.4.2.zip",
-  "sha256": "replace_with_release_checksum"
+  "version": "1.1.0",
+  "releasedAt": "2026-12-30",
+    "minSupportedVersion": "1.2.0",
+  "notesUrl": "Hybrid cloud sync and update pipeline.",
+  "packageUrl": "https://github.com/nachwerarichard/novus-hybrid/releases/download/v1.1.0/novuscloudpms-1.1.0.zip",
+  "sha256": "<paste-sha256-from-release>"
 }

@@ -137,7 +137,7 @@ app.get('/', (req, res) => {
 // ==========================================
 app.use(cors({
   origin: [
-    'https://elegant-pasca-cea136.netlify.app'
+    'https://gilded-seahorse-e2371b.netlify.app'
   ],
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: [
