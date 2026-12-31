@@ -27,6 +27,8 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage });
 const fs = require('fs');
+const createLocalActivateRouter = require('./routes/localActivate');
+
 
 // Guarantee upload directory exists before processing requests
 const uploadDir = path.join(__dirname, 'uploads');
@@ -250,21 +252,8 @@ const formatFileUrl = (file) => {
 // ==========================================
 // 4. STATIC FILE SERVING & FALLBACK (Monolith Rules)
 // ==========================================
-const createLocalActivateRouter = require('./routes/localActivate');
 
-app.use(
-  createLocalActivateRouter({
-    Hotel,
-    User,
-    onSyncConfigUpdated: (cfg) => {
-      // Optional: trigger an immediate background sync pass after activation
-      if (typeof runCloudSync === 'function') {
-        setTimeout(() => runCloudSync(), 2000).unref();
-      }
-      console.log('[Sync] Credentials updated for property:', cfg.PROPERTY_ID);
-    }
-  })
-);
+
 
 app.get('/setup', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'frontend', 'setup.html'));
@@ -17164,7 +17153,19 @@ app.get('/api/pms/latest.json', (req, res) => {
 
 
 
-
+app.use(
+  createLocalActivateRouter({
+    Hotel,
+    User,
+    onSyncConfigUpdated: (cfg) => {
+      // Optional: trigger an immediate background sync pass after activation
+      if (typeof runCloudSync === 'function') {
+        setTimeout(() => runCloudSync(), 2000).unref();
+      }
+      console.log('[Sync] Credentials updated for property:', cfg.PROPERTY_ID);
+    }
+  })
+);
 
 
 
