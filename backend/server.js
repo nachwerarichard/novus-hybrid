@@ -27,7 +27,6 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage });
 const fs = require('fs');
-const createLocalActivateRouter = require('./routes/localActivate');
 
 
 // Guarantee upload directory exists before processing requests
@@ -46,6 +45,9 @@ const ENV_PATH = path.join(__dirname, '..', '.env');
 // ... (Your other imports like mongoose, dotenv, etc.)
 
 const app = express();
+
+const createLocalActivateRouter = require('./routes/localActivate');
+
 
 // Cache in memory so once a hub has at least one user, we stop hitting MongoDB on every GET /
 let isHubInitialized = false;
@@ -77,7 +79,7 @@ app.get('/setup', (req, res) => {
 });
 
 // 3. Intercept / and /login.html (and /index.html) BEFORE express.static
-app.get(['/', '/index.html', '/login.html'], async (req, res, next) => {
+app.get(['/', '/home12.html', '/small.html'], async (req, res, next) => {
   try {
     const initialized = await checkHubInitialized();
     if (!initialized) {
