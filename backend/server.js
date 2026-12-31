@@ -34,6 +34,9 @@ if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
 }
 
+const ENV_PATH = path.join(__dirname, '..', '.env');
+
+
 //const upload = multer({ storage: storage });
 //CLOUDINARY_URL=cloudinary://986177637794957:**********@dckvyguun
 //CLOUDINARY_URL=cloudinary://478483388418876:**********@dreiyg73q
