@@ -1,7 +1,4 @@
 
-
-const router = express.Router();
-
 const ENV_PATH = path.join(__dirname, '..', '.env');
 
 /**
@@ -40,7 +37,7 @@ function persistEnvVars(updates) {
 }
 
 function createLocalActivateRouter({ Hotel, User, onSyncConfigUpdated }) {
-  router.post('/api/local/activate', async (req, res) => {
+  app.post('/api/local/activate', async (req, res) => {
     try {
       const { hotelId, syncKey, cloudBaseUrl } = req.body || {};
 
