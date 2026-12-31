@@ -217,6 +217,10 @@ app.use(
   })
 );
 
+app.get('/setup', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'frontend', 'setup.html'));
+});
+
 // Serve static frontend assets (HTML, CSS, JS) from your public directory
 MONGO_URI="mongodb://127.0.0.1:27017/novuscloudpms"
 
