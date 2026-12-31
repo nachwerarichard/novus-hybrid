@@ -1,5 +1,4 @@
 
-const ENV_PATH = path.join(__dirname, '..', '.env');
 
 /**
  * Updates or appends KEY=VALUE entries in backend/.env safely.
