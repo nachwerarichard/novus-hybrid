@@ -35,7 +35,7 @@ if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
 }
 
-const ENV_PATH = path.join(__dirname, '..', '.env');
+const ENV_PATH = path.join(__dirname, '.env');
 
 
 //const upload = multer({ storage: storage });
@@ -17152,24 +17152,6 @@ app.get('/api/pms/latest.json', (req, res) => {
     ]
   });
 });
-
-
-
-app.use(
-  createLocalActivateRouter({
-    Hotel,
-    User,
-    onSyncConfigUpdated: (cfg) => {
-      // Optional: trigger an immediate background sync pass after activation
-      if (typeof runCloudSync === 'function') {
-        setTimeout(() => runCloudSync(), 2000).unref();
-      }
-      console.log('[Sync] Credentials updated for property:', cfg.PROPERTY_ID);
-    }
-  })
-);
-
-
 
 
 /**
