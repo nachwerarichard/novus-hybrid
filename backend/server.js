@@ -42,6 +42,52 @@ if (!fs.existsSync(uploadDir)) {
 
 const app = express();
 
+// Cache in memory so once a hub has at least one user, we stop hitting MongoDB on every GET /
+let isHubInitialized = false;
+
+async function checkHubInitialized() {
+  if (isHubInitialized) return true;
+  const hasUser = await User.exists({});
+  if (hasUser) {
+    isHubInitialized = true;
+    return true;
+  }
+  return false;
+}
+
+// 1. Optional JSON status endpoint (useful for health checks or frontend scripts)
+app.get('/api/setup/status', async (req, res) => {
+  try {
+    const initialized = await checkHubInitialized();
+    return res.json({ initialized });
+  } catch (err) {
+    console.error('[SetupStatus] Error:', err);
+    return res.status(500).json({ error: 'Could not check setup status.' });
+  }
+});
+
+// 2. Serve /setup directly
+app.get('/setup', (req, res) => {
+  return res.sendFile(path.join(__dirname, '..', 'frontend', 'setup.html'));
+});
+
+// 3. Intercept / and /login.html (and /index.html) BEFORE express.static
+app.get(['/', '/index.html', '/login.html'], async (req, res, next) => {
+  try {
+    const initialized = await checkHubInitialized();
+    if (!initialized) {
+      return res.redirect(302, '/setup');
+    }
+    return next();
+  } catch (err) {
+    console.error('[SetupRedirect] Error:', err);
+    return next();
+  }
+});
+
+// 4. Mount static frontend AFTER the route guards above
+app.use(express.static(path.join(__dirname, '..', 'frontend')));
+
 const frontendDir = path.join(__dirname, '../frontend');
 app.use(express.static(frontendDir));
 
