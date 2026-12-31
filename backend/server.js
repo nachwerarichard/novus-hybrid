@@ -46,7 +46,6 @@ const ENV_PATH = path.join(__dirname, '..', '.env');
 
 const app = express();
 
-const createLocalActivateRouter = require('./routes/localActivate');
 
 
 // Cache in memory so once a hub has at least one user, we stop hitting MongoDB on every GET /
@@ -94,6 +93,8 @@ app.get(['/', '/home12.html', '/small.html'], async (req, res, next) => {
 
 // 4. Mount static frontend AFTER the route guards above
 app.use(express.static(path.join(__dirname, '..', 'frontend')));
+const createLocalActivateRouter = require('./routes/localActivate');
+
 
 const frontendDir = path.join(__dirname, '../frontend');
 app.use(express.static(frontendDir));
