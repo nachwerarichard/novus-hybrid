@@ -4832,7 +4832,7 @@ const hotelSchema = new mongoose.Schema({
         isProduction: { type: Boolean, default: false }
     },
     syncKey: { type: String, required: true, select: false },
-    isActive: { type: Boolean, default: true }
+    isActive: { type: Boolean, default: true },
 
     location: String,
     phoneNumber: String,
