@@ -201,6 +201,21 @@ const formatFileUrl = (file) => {
 // ==========================================
 // 4. STATIC FILE SERVING & FALLBACK (Monolith Rules)
 // ==========================================
+const createLocalActivateRouter = require('./routes/localActivate');
+
+app.use(
+  createLocalActivateRouter({
+    Hotel,
+    User,
+    onSyncConfigUpdated: (cfg) => {
+      // Optional: trigger an immediate background sync pass after activation
+      if (typeof runCloudSync === 'function') {
+        setTimeout(() => runCloudSync(), 2000).unref();
+      }
+      console.log('[Sync] Credentials updated for property:', cfg.PROPERTY_ID);
+    }
+  })
+);
 
 // Serve static frontend assets (HTML, CSS, JS) from your public directory
 MONGO_URI="mongodb://127.0.0.1:27017/novuscloudpms"
@@ -4766,6 +4781,8 @@ const hotelSchema = new mongoose.Schema({
         aesKey: { type: String, select: false, default: null },
         isProduction: { type: Boolean, default: false }
     },
+    syncKey: { type: String, required: true, select: false },
+    isActive: { type: Boolean, default: true }
 
     location: String,
     phoneNumber: String,
@@ -4774,84 +4791,107 @@ const hotelSchema = new mongoose.Schema({
 
 const Hotel = mongoose.model('Hotel', hotelSchema);
 
+
 app.post('/api/admin/onboard-hotel', async (req, res) => {
-    const { name, location, phoneNumber, email } = req.body;
-    
-    // Detailed Request Logging
-    console.log(`[Onboarding] New request received for: ${name} (${email})`);
-    
-    let savedHotelId = null;
+  const { name, location, phoneNumber, email, hotelCurrency = 'UGX' } = req.body;
+  const normalizedEmail = String(email || '').trim().toLowerCase();
 
-    try {
-        // 1. Validation check
-        if (!name || !location || !phoneNumber || !email) {
-            console.warn("[Onboarding] Validation Failed: Missing required fields.");
-            return res.status(400).json({ error: "All fields are required." });
-        }
+  let savedHotelId = null;
 
-        // 2. Check if user already exists
-        const existingUser = await User.findOne({ email });
-        if (existingUser) {
-            console.warn(`[Onboarding] Conflict: User with email ${email} already exists.`);
-            return res.status(400).json({ error: "A user with this email already exists." });
-        }
-
-        // 3. Create Hotel Record
-        const newHotel = new Hotel({ 
-            name, 
-            location, 
-            phoneNumber, 
-            email 
-        });
-
-        const savedHotel = await newHotel.save();
-        savedHotelId = savedHotel._id; 
-        console.log(`[Onboarding] Hotel record created: ${savedHotelId}`);
-
-        // 4. Create Admin Credentials
-        // Username is set to 'email' as requested
-        const defaultAdmin = new User({
-            hotelId: savedHotel._id,
-            username: email, // Use email as the username
-            email: email,
-            password: 'admin', // Default temporary password
-            role: 'admin',
-            isInitial: true,
-            status: 'active'
-        });
-
-        await defaultAdmin.save();
-        console.log(`[Onboarding] Admin user created for email: ${email}`);
-
-        // 5. Success Response
-        res.status(201).json({ 
-            message: "Hotel Onboarded Successfully ✅",
-            hotelId: savedHotel._id,
-            credentials: {
-                username: email,
-                role: 'admin'
-            }
-        });
-
-    } catch (err) {
-        // Log the full error to the console for debugging
-        console.error("CRITICAL ONBOARDING ERROR:", err);
-        
-        // 6. Rollback Logic
-        if (savedHotelId) {
-            try {
-                await Hotel.findByIdAndDelete(savedHotelId);
-                console.log(`[Rollback] Successfully deleted orphaned hotel: ${savedHotelId}`);
-            } catch (rollbackErr) {
-                console.error("[Rollback] FAILED to delete orphaned hotel:", rollbackErr);
-            }
-        }
-
-        res.status(500).json({ 
-            error: "Core server error during onboarding.",
-            details: err.message 
-        });
+  try {
+    if (!name || !location || !phoneNumber || !normalizedEmail) {
+      return res.status(400).json({ error: 'All fields are required.' });
     }
+
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) {
+      return res.status(400).json({ error: 'A user with this email already exists.' });
+    }
+
+    const syncKey = crypto.randomBytes(24).toString('hex');
+
+    const newHotel = new Hotel({
+      name: name.trim(),
+      location: location.trim(),
+      phoneNumber: phoneNumber.trim(),
+      email: normalizedEmail,
+      hotelCurrency,
+      syncKey
+    });
+
+    const savedHotel = await newHotel.save();
+    savedHotelId = savedHotel._id;
+
+    // Ensure your User pre('save') hook hashes `password` with bcrypt
+    const defaultAdmin = new User({
+      hotelId: savedHotel._id,
+      username: normalizedEmail,
+      email: normalizedEmail,
+      password: 'admin',
+      role: 'admin',
+      isInitial: true,
+      mustChangePassword: true,
+      status: 'active'
+    });
+
+    await defaultAdmin.save();
+
+    return res.status(201).json({
+      message: 'Hotel Onboarded Successfully',
+      activation: {
+        hotelId: String(savedHotel._id),
+        syncKey,
+        username: normalizedEmail,
+        role: 'admin'
+      }
+    });
+  } catch (err) {
+    console.error('CRITICAL ONBOARDING ERROR:', err);
+    if (savedHotelId) {
+      await Hotel.findByIdAndDelete(savedHotelId).catch(() => {});
+    }
+    return res.status(500).json({
+      error: 'Core server error during onboarding.',
+      details: err.message
+    });
+  }
+});
+
+app.post('/api/sync/activate', async (req, res) => {
+  const { hotelId, syncKey } = req.body;
+  if (!hotelId || !syncKey) {
+    return res.status(400).json({ error: 'hotelId and syncKey are required.' });
+  }
+
+  const hotel = await Hotel.findById(hotelId).select('+syncKey').lean();
+  if (!hotel || hotel.syncKey !== syncKey || hotel.isActive === false) {
+    return res.status(401).json({ error: 'Invalid activation credentials.' });
+  }
+
+  const adminUser = await User.findOne({
+    hotelId: hotel._id,
+    role: 'admin',
+    isInitial: true
+  })
+    .select('+password') // or passwordHash field name on your User model
+    .lean();
+
+  const { syncKey: _omit, ...safeHotel } = hotel;
+
+  return res.json({
+    hotel: safeHotel,
+    initialAdmin: adminUser
+      ? {
+          hotelId: String(hotel._id),
+          username: adminUser.username,
+          email: adminUser.email,
+          passwordHash: adminUser.password, // already bcrypt-hashed
+          role: adminUser.role,
+          mustChangePassword: true,
+          status: adminUser.status
+        }
+      : null
+  });
 });
 // Middleware to check authentication (simple hardcoded check)
 
