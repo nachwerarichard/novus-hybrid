@@ -17333,10 +17333,8 @@ function createLocalActivateRouter({ Hotel, User, onSyncConfigUpdated }) {
     }
   });
 
-  return router;
 }
 
-module.exports = createLocalActivateRouter;
 
 
 
